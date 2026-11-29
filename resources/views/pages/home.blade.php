@@ -62,7 +62,7 @@
 
         </div>
 
-        <div class="grid-3">
+        <div class="grid-3 journal-animated-grid">
 
             @forelse($categories as $category)
                 <a class="category-card" href="{{ url('/category/' . $category->slug) }}">
