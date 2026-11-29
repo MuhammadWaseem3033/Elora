@@ -16,7 +16,7 @@ class HomeController extends Controller
                 ->select('id', 'name', 'slug', 'image', 'description')
                 ->where('is_active', true)
                 ->orderBy('sort_order')
-                ->limit(4)
+                ->limit(6)
                 ->get();
 
             $featuredDesigns = Design::query()
