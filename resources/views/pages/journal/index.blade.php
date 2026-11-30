@@ -1,11 +1,12 @@
 @extends('layouts.app')
 
-@section('title', $selectedCategory ? $selectedCategory->name . ' | Fashion Journal | ÉLORA' : 'Fashion Journal | Latest
-    Fashion Trends & Style Tips | ÉLORA')
+@section('title', $selectedCategory ? ($selectedCategory->meta_title ?: $selectedCategory->name . ' | Fashion Journal |
+    ÉLORA') : 'Fashion Journal | Latest Fashion Trends & Style Tips | ÉLORA')
 
-@section('meta_description', $selectedCategory ? ($selectedCategory->description ?: 'Discover the latest ' .
-    $selectedCategory->name . ' stories, fashion trends and styling inspiration at ÉLORA.') : 'Explore the latest fashion
-    trends, styling tips, designer collections, bridal inspiration and exclusive editorial stories at ÉLORA.')
+@section('meta_description', $selectedCategory ? ($selectedCategory->meta_description ?: ($selectedCategory->description
+    ?: 'Discover the latest ' . $selectedCategory->name . ' stories, fashion trends and styling inspiration at ÉLORA.')) :
+    'Explore the latest fashion trends, styling tips, designer collections, bridal inspiration and exclusive editorial
+    stories at ÉLORA.')
 
 @section('canonical_url', $articles->currentPage() > 1 ? $articles->url($articles->currentPage()) : ($selectedCategory ?
     route('journal.category', $selectedCategory->slug) : route('journal.index')))

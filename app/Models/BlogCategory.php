@@ -13,6 +13,9 @@ class BlogCategory extends Model
         'description',
         'is_active',
         'sort_order',
+        // seo 
+        'meta_title',
+        'meta_description',
     ];
 
     protected function casts(): array
@@ -27,5 +30,4 @@ class BlogCategory extends Model
     {
         return $this->hasMany(Article::class);
     }
-
 }

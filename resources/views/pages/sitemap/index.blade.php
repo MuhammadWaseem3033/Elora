@@ -5,7 +5,6 @@
     {{-- Homepage --}}
     <url>
         <loc>{{ url('/') }}</loc>
-        <lastmod>{{ now()->toAtomString() }}</lastmod>
         <changefreq>daily</changefreq>
         <priority>1.0</priority>
     </url>
@@ -31,9 +30,44 @@
             @if ($design->featured_image)
                 <image:image>
                     <image:loc>{{ asset($design->featured_image) }}</image:loc>
-                    <image:title>{{ $design->title }}</image:title>
                 </image:image>
             @endif
+        </url>
+    @endforeach
+
+    {{-- Journal Homepage --}}
+    <url>
+        <loc>{{ route('journal.index') }}</loc>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+
+    {{-- Journal Blog Categories --}}
+    @foreach ($blogCategories as $blogCategory)
+
+        @php
+            $lastModified = $blogCategory->updated_at;
+
+            if ($blogCategory->latest_article_update) {
+                $articleUpdatedAt = \Illuminate\Support\Carbon::parse(
+                    $blogCategory->latest_article_update
+                );
+
+                if (!$lastModified || $articleUpdatedAt->gt($lastModified)) {
+                    $lastModified = $articleUpdatedAt;
+                }
+            }
+        @endphp
+
+        <url>
+            <loc>{{ route('journal.category', $blogCategory->slug) }}</loc>
+
+            @if ($lastModified)
+                <lastmod>{{ $lastModified->toAtomString() }}</lastmod>
+            @endif
+
+            <changefreq>weekly</changefreq>
+            <priority>0.8</priority>
         </url>
     @endforeach
 
@@ -48,7 +82,6 @@
             @if ($article->featured_image)
                 <image:image>
                     <image:loc>{{ asset($article->featured_image) }}</image:loc>
-                    <image:title>{{ $article->title }}</image:title>
                 </image:image>
             @endif
         </url>
@@ -63,13 +96,5 @@
             <priority>0.5</priority>
         </url>
     @endforeach
-
-    {{-- Journal Homepage --}}
-    <url>
-        <loc>{{ route('journal.index') }}</loc>
-        <lastmod>{{ now()->toAtomString() }}</lastmod>
-        <changefreq>daily</changefreq>
-        <priority>0.8</priority>
-    </url>
 
 </urlset>

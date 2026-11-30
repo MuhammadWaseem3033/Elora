@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Article;
+use App\Models\BlogCategory;
 use App\Models\Category;
 use App\Models\Design;
 use App\Models\StaticPage;
@@ -29,6 +30,28 @@ class SitemapController extends Controller
             ->orderBy('updated_at', 'desc')
             ->get();
 
+        // Journal Blog Categories
+        $blogCategories = BlogCategory::query()
+            ->where('is_active', true)
+            ->whereHas('articles', function ($query) {
+                $query->where('status', 'published')
+                    ->where(function ($query) {
+                        $query->whereNull('published_at')
+                            ->orWhere('published_at', '<=', now());
+                    });
+            })
+            ->withMax([
+                'articles as latest_article_update' => function ($query) {
+                    $query->where('status', 'published')
+                        ->where(function ($query) {
+                            $query->whereNull('published_at')
+                                ->orWhere('published_at', '<=', now());
+                        });
+                },
+            ], 'updated_at')
+            ->orderBy('sort_order')
+            ->get();
+
         $articles = Article::query()
             ->where('status', 'published')
             ->where(function ($query) {
@@ -50,6 +73,7 @@ class SitemapController extends Controller
             ->view('pages.sitemap.index', compact(
                 'categories',
                 'designs',
+                'blogCategories',
                 'articles',
                 'pages'
             ))

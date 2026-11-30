@@ -53,6 +53,30 @@ class BlogCategoryForm
                     ])
                     ->columns(2),
 
+                // SEO Information
+                Section::make('SEO Information')
+                    ->description('Optimize this journal category for search engines.')
+                    ->schema([
+
+                        TextInput::make('meta_title')
+                            ->label('Meta Title')
+                            ->placeholder('Enter SEO-friendly category title')
+                            ->maxLength(255)
+                            ->helperText('Recommended length: 50–60 characters.')
+                            ->columnSpanFull(),
+
+                        Textarea::make('meta_description')
+                            ->label('Meta Description')
+                            ->placeholder('Enter SEO-friendly category description')
+                            ->rows(3)
+                            ->maxLength(500)
+                            ->helperText('Recommended length: 140–160 characters.')
+                            ->columnSpanFull(),
+
+                    ])
+                    ->columns(2)
+                    ->columnSpanFull(),
+
             ]);
     }
 }
