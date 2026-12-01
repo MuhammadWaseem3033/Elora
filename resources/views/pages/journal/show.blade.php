@@ -125,7 +125,7 @@
             <div class="mb-5">
                 @if ($article->featured_image)
                     <img src="{{ asset($article->featured_image) }}" alt="{{ $article->title }}"
-                        style="width:100%; max-height:550px; object-fit:cover;" fetchpriority="high" decoding="async">
+                        style="width:100%; object-fit:cover;" fetchpriority="high" decoding="async">
                 @endif
 
             </div>

@@ -37,19 +37,10 @@
         </div>
 
         @if ($category->designs->isNotEmpty())
-
             <div class="grid-4">
-
                 @foreach ($category->designs as $design)
                     <article class="design-card" data-searchable>
                         <a href="{{ route('design.show', $design->slug) }}">
-                            {{-- @php
-                                $image = $design->featured_image ?: $category->image;
-                            @endphp
-
-                            @if ($image)
-                                <img src="{{ asset($image) }}" alt="{{ $design->title }}" loading="lazy" decoding="async">
-                            @endif --}}
                             @php
                                 $image = $design->featured_image ?: $category->image;
 
