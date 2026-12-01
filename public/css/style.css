@@ -1245,3 +1245,9 @@ body.lightbox-active {
 .cookie-privacy-link:hover {
     color: #8b4b60;
 }
+.hero #heroImage > .hero-slide {
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-color: #e9e1d5;
+}
