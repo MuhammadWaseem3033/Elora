@@ -44,15 +44,15 @@ class AdminPanelProvider extends PanelProvider
                 in: app_path('Filament/Pages'),
                 for: 'App\Filament\Pages'
             )
-            // ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
 
             ->pages([
                 Dashboard::class,
             ])
             ->navigationGroups([
-                'Content Management',
                 'Fashion Management',
+                'Content Management',
                 'Website Management',
+                'Social Studio',
                 'Settings',
             ])
             ->discoverWidgets(

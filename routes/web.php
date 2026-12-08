@@ -10,6 +10,9 @@ use App\Http\Controllers\NewsletterController;
 use App\Http\Controllers\SearchController;
 use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\StaticPageController;
+use App\Http\Controllers\Social\PinterestAuthController;
+use Filament\Http\Middleware\Authenticate as FilamentAuthenticate;
+use Filament\Http\Middleware\SetUpPanel;
 use Illuminate\Support\Facades\Route;
 
 // Route::get('/', function () {
@@ -58,8 +61,39 @@ Route::post('/advertisements/{advertisement}/click', [AdvertisementController::c
 Route::get('/search', [SearchController::class, 'index'])
     ->name('search.index');
 
+/*
+|--------------------------------------------------------------------------
+| Google Sitemap
+|--------------------------------------------------------------------------
+*/
+
 Route::get('/sitemap.xml', [SitemapController::class, 'index'])
     ->name('sitemap');
 
 Route::get('/robots.txt', [SitemapController::class, 'robots'])
     ->name('robots');
+
+/*
+|--------------------------------------------------------------------------
+| Social Studio - Pinterest OAuth Routes
+|--------------------------------------------------------------------------
+*/
+
+Route::prefix('admin/social/pinterest')
+    ->name('social.pinterest.')
+    ->middleware([
+        SetUpPanel::class . ':admin',
+        FilamentAuthenticate::class,
+    ])
+    ->group(function () {
+
+        Route::get('/connect', [
+            PinterestAuthController::class,
+            'redirect',
+        ])->name('connect');
+
+        Route::get('/callback', [
+            PinterestAuthController::class,
+            'callback',
+        ])->name('callback');
+    });

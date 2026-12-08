@@ -39,4 +39,21 @@ return [
         'measurement_id' => env('GOOGLE_ANALYTICS_ID'),
     ],
 
+    'pinterest' => [
+        'app_id' => env('PINTEREST_APP_ID'),
+        'app_secret' => env('PINTEREST_APP_SECRET'),
+        'redirect_uri' => env('PINTEREST_REDIRECT_URI'),
+        'api_url' => env(
+            'PINTEREST_API_URL',
+            'https://api.pinterest.com/v5'
+        ),
+        'authorization_url' => 'https://www.pinterest.com/oauth/',
+        'scopes' => [
+            'user_accounts:read',
+            'boards:read',
+            'pins:read',
+            'pins:write',
+        ],
+    ],
+
 ];
