@@ -12,13 +12,38 @@ use Illuminate\Support\Str;
 class SocialKeywordSelectionService
 {
     /**
-     * Select relevant SEO keywords for a source.
+     * Generic modifiers allowed in related SEO phrases.
+     */
+    protected const SEO_MODIFIERS = [
+        'for',
+        'women',
+        'woman',
+        'ideas',
+        'idea',
+        'inspiration',
+        'inspo',
+        'styling',
+        'style',
+        'styles',
+        'fashion',
+        'outfit',
+        'outfits',
+    ];
+
+    /**
+     * Select relevant keywords for a source.
      */
     public function selectKeywords(
         Design|Article $source,
         SocialBoard $board,
         int $limit = 5
     ): Collection {
+
+        $limit = max(0, min($limit, 5));
+
+        if ($limit === 0) {
+            return collect();
+        }
 
         $title = $this->normalizeText(
             $source->title
@@ -30,7 +55,16 @@ class SocialKeywordSelectionService
                 : $source->excerpt
         );
 
-        $keywords = $board->seoKeywords()->get();
+        $keywords = $board->keywords()
+            ->active()
+            ->forLanguage('en')
+            ->forCountry('GLOBAL')
+            ->where(function ($query) {
+                $query
+                    ->where('use_for_seo', true)
+                    ->orWhere('use_for_matching', true);
+            })
+            ->get();
 
         return $keywords
             ->map(function (SocialKeyword $keyword) use (
@@ -41,8 +75,7 @@ class SocialKeywordSelectionService
                 return [
                     'keyword' => $keyword,
 
-                    'relevance' =>
-                    $this->calculateRelevance(
+                    'relevance' => $this->calculateRelevance(
                         $keyword,
                         $title,
                         $description
@@ -60,14 +93,17 @@ class SocialKeywordSelectionService
 
                 return ($b['relevance'] <=> $a['relevance'])
 
-                    ?: ($second->search_volume
-                        <=> $first->search_volume)
+                    ?: ((int) $second->use_for_seo
+                        <=> (int) $first->use_for_seo)
 
-                    ?: ($second->trend_score
-                        <=> $first->trend_score)
+                    ?: (($second->search_volume ?? -1)
+                        <=> ($first->search_volume ?? -1))
 
-                    ?: ($second->growth_percentage
-                        <=> $first->growth_percentage)
+                    ?: (($second->trend_score ?? -1)
+                        <=> ($first->trend_score ?? -1))
+
+                    ?: (($second->growth_percentage ?? -101)
+                        <=> ($first->growth_percentage ?? -101))
 
                     ?: ($second->priority
                         <=> $first->priority)
@@ -79,14 +115,14 @@ class SocialKeywordSelectionService
             )
             ->unique(
                 fn(SocialKeyword $keyword): string =>
-                $this->normalizeText($keyword->keyword)
+                $this->canonicalPhrase($keyword->keyword)
             )
-            ->take(max(0, $limit))
+            ->take($limit)
             ->values();
     }
 
     /**
-     * Calculate SEO keyword relevance.
+     * Calculate keyword relevance.
      */
     protected function calculateRelevance(
         SocialKeyword $keyword,
@@ -118,21 +154,128 @@ class SocialKeywordSelectionService
             $term
         );
 
-        if (!$titleMatch && !$descriptionMatch) {
-            return 0;
-        }
-
         $score = 0;
 
+        // Exact phrase matching.
         if ($titleMatch) {
             $score += 100 * $weight;
         }
 
         if ($descriptionMatch) {
-            $score += 20 * $weight;
+            $score += 30 * $weight;
+        }
+
+        // Singular and plural matching.
+        if ($score === 0) {
+
+            $canonicalTerm = $this->canonicalPhrase($term);
+
+            $canonicalTitle = $this->canonicalPhrase($title);
+
+            $canonicalDescription = $this->canonicalPhrase(
+                $description
+            );
+
+            if ($this->containsKeyword(
+                $canonicalTitle,
+                $canonicalTerm
+            )) {
+                $score += 85 * $weight;
+            }
+
+            if ($this->containsKeyword(
+                $canonicalDescription,
+                $canonicalTerm
+            )) {
+                $score += 25 * $weight;
+            }
+        }
+
+        // Conservative long-tail matching.
+        if ($score === 0 && $keyword->use_for_seo) {
+
+            $score = $this->calculateRelatedRelevance(
+                $term,
+                $title,
+                $description
+            );
+        }
+
+        if ($score === 0) {
+            return 0;
+        }
+
+        // Prefer SEO-enabled keywords.
+        if ($keyword->use_for_seo) {
+            $score += 20;
         }
 
         return $score;
+    }
+
+    /**
+     * Calculate related long-tail keyword relevance.
+     */
+    protected function calculateRelatedRelevance(
+        string $keyword,
+        string $title,
+        string $description
+    ): int {
+
+        $keywordTokens = $this->tokenize($keyword);
+
+        $modifierTokens = array_map(
+            fn(string $word): string => Str::singular($word),
+            self::SEO_MODIFIERS
+        );
+
+        $requiredTokens = array_values(
+            array_diff(
+                $keywordTokens,
+                $modifierTokens
+            )
+        );
+
+        // Never match generic modifiers alone.
+        if (empty($requiredTokens)) {
+            return 0;
+        }
+
+        $titleTokens = $this->tokenize($title);
+
+        $descriptionTokens = $this->tokenize(
+            $description
+        );
+
+        $sourceTokens = array_unique(
+            array_merge(
+                $titleTokens,
+                $descriptionTokens
+            )
+        );
+
+        // All meaningful keyword terms must exist.
+        if (!empty(array_diff(
+            $requiredTokens,
+            $sourceTokens
+        ))) {
+            return 0;
+        }
+
+        $weight = min(
+            count($requiredTokens),
+            4
+        );
+
+        // Prefer meaningful terms appearing in the title.
+        if (empty(array_diff(
+            $requiredTokens,
+            $titleTokens
+        ))) {
+            return 60 * $weight;
+        }
+
+        return 25 * $weight;
     }
 
     /**
@@ -190,6 +333,49 @@ class SocialKeywordSelectionService
         ) ?? '';
 
         return trim($text);
+    }
+
+    /**
+     * Normalize singular and plural keyword variations.
+     */
+    protected function canonicalPhrase(
+        ?string $text
+    ): string {
+
+        $text = $this->normalizeText($text);
+
+        if ($text === '') {
+            return '';
+        }
+
+        return implode(
+            ' ',
+            array_map(
+                fn(string $word): string =>
+                Str::singular($word),
+                explode(' ', $text)
+            )
+        );
+    }
+
+    /**
+     * Convert normalized text into unique tokens.
+     */
+    protected function tokenize(
+        ?string $text
+    ): array {
+
+        $text = $this->canonicalPhrase($text);
+
+        if ($text === '') {
+            return [];
+        }
+
+        return array_values(
+            array_unique(
+                explode(' ', $text)
+            )
+        );
     }
 
     /**
