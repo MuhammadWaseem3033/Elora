@@ -33,6 +33,7 @@ class AdminPanelProvider extends PanelProvider
             ->brandName('ÉLORA')
             ->brandLogo(null)
             ->login()
+            ->databaseNotifications()
             ->colors([
                 'primary' => Color::Amber,
             ])

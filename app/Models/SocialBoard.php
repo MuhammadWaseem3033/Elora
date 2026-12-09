@@ -49,6 +49,35 @@ class SocialBoard extends Model
         return $this->hasMany(SocialBoardMapping::class);
     }
 
+    public function keywords(): HasMany
+    {
+        return $this->hasMany(SocialKeyword::class);
+    }
+    
+    /**
+     * Active keywords used for board selection.
+     */
+    public function matchingKeywords(): HasMany
+    {
+        return $this->hasMany(SocialKeyword::class)
+            ->forMatching()
+            ->forLanguage('en')
+            ->forCountry('GLOBAL')
+            ->byPriority();
+    }
+
+    /**
+     * Active keywords used for SEO optimization.
+     */
+    public function seoKeywords(): HasMany
+    {
+        return $this->hasMany(SocialKeyword::class)
+            ->forSeo()
+            ->forLanguage('en')
+            ->forCountry('GLOBAL')
+            ->bySearchVolume();
+    }
+
     /**
      * Get active boards.
      */
