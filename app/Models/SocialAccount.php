@@ -80,4 +80,13 @@ class SocialAccount extends Model
     {
         return $query->where('platform', $platform);
     }
+
+    /**
+     * Boards belonging to this social account.
+     */
+    public function boards(): HasMany
+    {
+        return $this->hasMany(SocialBoard::class);
+    }
+
 }

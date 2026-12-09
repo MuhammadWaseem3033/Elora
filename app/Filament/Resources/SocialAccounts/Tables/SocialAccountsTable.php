@@ -2,13 +2,18 @@
 
 namespace App\Filament\Resources\SocialAccounts\Tables;
 
+use App\Models\SocialAccount;
+use App\Services\Social\PinterestBoardSyncService;
+use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use Filament\Notifications\Notification;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\ImageColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
+use Throwable;
 
 class SocialAccountsTable
 {
@@ -63,6 +68,13 @@ class SocialAccountsTable
                 IconColumn::make('is_active')
                     ->label('Active')
                     ->boolean()
+                    ->sortable(),
+
+                TextColumn::make('boards_count')
+                    ->label('Total Boards')
+                    ->counts('boards')
+                    ->badge()
+                    ->color('info')
                     ->sortable(),
 
                 TextColumn::make('token_expires_at')
@@ -121,7 +133,73 @@ class SocialAccountsTable
 
             ])
             ->recordActions([
+
+                Action::make('syncBoards')
+                    ->label('Sync Boards')
+                    ->icon('heroicon-o-arrow-path')
+                    ->color('danger')
+                    ->visible(
+                        fn (SocialAccount $record): bool =>
+                            $record->platform === 'pinterest'
+                            && $record->isConnected()
+                    )
+                    ->requiresConfirmation()
+                    ->modalHeading('Synchronize Pinterest Boards')
+                    ->modalDescription(
+                        'Fetch the latest Pinterest boards and synchronize them with ÉLORA Social Studio.'
+                    )
+                    ->modalSubmitActionLabel('Sync Now')
+                    ->action(function (SocialAccount $record): void {
+
+                        try {
+                            $account = $record->fresh();
+
+                            if (
+                                !$account ||
+                                $account->platform !== 'pinterest' ||
+                                !$account->isConnected()
+                            ) {
+                                Notification::make()
+                                    ->title('Pinterest account unavailable')
+                                    ->body(
+                                        'Please reconnect your Pinterest account.'
+                                    )
+                                    ->warning()
+                                    ->send();
+
+                                return;
+                            }
+
+                            $result = app(
+                                PinterestBoardSyncService::class
+                            )->sync($account);
+
+                            Notification::make()
+                                ->title('Pinterest boards synchronized')
+                                ->body(
+                                    'Total: ' . $result['total']
+                                    . ' | Created: ' . $result['created']
+                                    . ' | Updated: ' . $result['updated']
+                                    . ' | Skipped: ' . $result['skipped']
+                                    . ' | Missing: ' . $result['missing']
+                                )
+                                ->success()
+                                ->send();
+
+                        } catch (Throwable $exception) {
+
+                            Notification::make()
+                                ->title('Board synchronization failed')
+                                ->body(
+                                    'Unable to synchronize Pinterest boards. Please check the account connection and try again.'
+                                )
+                                ->danger()
+                                ->send();
+                        }
+                    }),
+
                 EditAction::make(),
+
             ])
             ->toolbarActions([])
             ->defaultSort('created_at', 'desc')

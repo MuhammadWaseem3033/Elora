@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 
 class BlogCategory extends Model
 {
@@ -29,5 +30,13 @@ class BlogCategory extends Model
     public function articles(): HasMany
     {
         return $this->hasMany(Article::class);
+    }
+
+    public function socialBoardMappings(): MorphMany
+    {
+        return $this->morphMany(
+            SocialBoardMapping::class,
+            'mappable'
+        );
     }
 }

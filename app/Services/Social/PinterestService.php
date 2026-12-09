@@ -93,7 +93,7 @@ class PinterestService
         ) {
             throw new RuntimeException(
                 'Pinterest token exchange failed. HTTP: '
-                . $response->status()
+                    . $response->status()
             );
         }
 
@@ -114,10 +114,79 @@ class PinterestService
         if ($response->failed()) {
             throw new RuntimeException(
                 'Unable to fetch Pinterest account. HTTP: '
-                . $response->status()
+                    . $response->status()
             );
         }
 
         return $response->json();
+    }
+
+    /**
+     * Fetch all Pinterest boards with pagination.
+     */
+    public function getBoards(string $accessToken): array
+    {
+        if (blank($accessToken)) {
+            throw new RuntimeException(
+                'Pinterest access token is missing.'
+            );
+        }
+
+        $boards = [];
+        $bookmark = null;
+        $seenBookmarks = [];
+
+        do {
+            $query = [
+                'page_size' => 100,
+            ];
+
+            if (filled($bookmark)) {
+                $query['bookmark'] = $bookmark;
+            }
+
+            $response = Http::withToken($accessToken)
+                ->acceptJson()
+                ->connectTimeout(10)
+                ->timeout(30)
+                ->get($this->apiUrl . '/boards', $query);
+
+            if ($response->failed()) {
+                throw new RuntimeException(
+                    'Unable to fetch Pinterest boards. HTTP: '
+                        . $response->status()
+                );
+            }
+
+            $data = $response->json();
+
+            if (!is_array($data) || !is_array($data['items'] ?? null)) {
+                throw new RuntimeException(
+                    'Invalid Pinterest boards response.'
+                );
+            }
+
+            foreach ($data['items'] as $board) {
+                if (blank($board['id'] ?? null)) {
+                    continue;
+                }
+
+                $boards[(string) $board['id']] = $board;
+            }
+
+            $bookmark = $data['bookmark'] ?? null;
+
+            if (filled($bookmark)) {
+                if (in_array($bookmark, $seenBookmarks, true)) {
+                    throw new RuntimeException(
+                        'Pinterest boards pagination loop detected.'
+                    );
+                }
+
+                $seenBookmarks[] = $bookmark;
+            }
+        } while (filled($bookmark));
+
+        return array_values($boards);
     }
 }
