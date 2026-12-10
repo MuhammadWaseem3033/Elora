@@ -8,6 +8,7 @@ use App\Services\Social\PinterestService;
 use App\Filament\Resources\SocialAccounts\SocialAccountResource;
 use Filament\Notifications\Notification;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -49,9 +50,10 @@ class PinterestAuthController extends Controller
         if (
             !is_array($oauth) ||
             !is_string($state) ||
+            !is_string($oauth['state'] ?? null) ||
             !hash_equals($oauth['state'], $state) ||
-            $oauth['user_id'] !== $request->user()->id ||
-            $oauth['expires_at'] < now()->timestamp
+            ($oauth['user_id'] ?? null) !== $request->user()->id ||
+            ($oauth['expires_at'] ?? 0) < now()->timestamp
         ) {
             return $this->connectionFailed(
                 'Invalid or expired Pinterest authorization session.'
@@ -78,6 +80,8 @@ class PinterestAuthController extends Controller
 
             // Exchange authorization code for tokens.
 
+            $requestedAt = now();
+
             $tokens = $pinterest->exchangeCodeForToken($code);
 
             // Fetch Pinterest account information.
@@ -88,7 +92,7 @@ class PinterestAuthController extends Controller
 
             $username = $account['username'] ?? null;
 
-            if (blank($username)) {
+            if (!is_string($username) || blank($username)) {
                 return $this->connectionFailed(
                     'Unable to identify the Pinterest account.'
                 );
@@ -96,7 +100,9 @@ class PinterestAuthController extends Controller
 
             $accountId = (string) ($account['id'] ?? $username);
 
-            $scopes = $tokens['scope'] ?? [];
+            // Normalize returned permissions.
+
+            $scopes = $tokens['scope'] ?? null;
 
             if (is_string($scopes)) {
                 $scopes = preg_split(
@@ -107,14 +113,68 @@ class PinterestAuthController extends Controller
                 );
             }
 
-            // Store connected social account.
+            // Find or initialize the Pinterest account.
 
-            SocialAccount::updateOrCreate(
+            $socialAccount = SocialAccount::firstOrCreate(
                 [
                     'platform' => 'pinterest',
                     'account_id' => $accountId,
                 ],
                 [
+                    'account_name' => $account['business_name']
+                        ?? $username,
+
+                    'is_active' => false,
+
+                    'status' => 'disconnected',
+                ]
+            );
+
+            // Coordinate database updates with token refresh.
+
+            Cache::lock(
+                'pinterest-token-refresh:' . $socialAccount->id,
+                120
+            )->block(10, function () use (
+                $socialAccount,
+                $account,
+                $username,
+                $tokens,
+                $scopes,
+                $requestedAt
+            ) {
+
+                // Reload latest account information.
+
+                $socialAccount->refresh();
+
+                $metadata = $socialAccount->metadata ?? [];
+
+                $previousRefreshUnknown =
+                    ($metadata['token_refresh_status'] ?? null)
+                    === 'outcome_unknown';
+
+                $metadata['account_type'] =
+                    $account['account_type'] ?? null;
+
+                $metadata['website_url'] =
+                    $account['website_url'] ?? null;
+
+                $metadata['token_refresh_status'] =
+                    'reauthorized';
+
+                $metadata['reauthorized_at'] =
+                    now()->toIso8601String();
+
+                unset(
+                    $metadata['token_refresh_retry_at'],
+                    $metadata['token_refresh_attempted_at']
+                );
+
+                // Prepare updated account information.
+
+                $updates = [
+
                     'account_name' => $account['business_name']
                         ?? $username,
 
@@ -128,21 +188,13 @@ class PinterestAuthController extends Controller
 
                     'access_token' => $tokens['access_token'],
 
-                    'refresh_token' => $tokens['refresh_token']
-                        ?? null,
-
-                    'token_expires_at' => isset($tokens['expires_in'])
-                        ? now()->addSeconds((int) $tokens['expires_in'])
+                    'token_expires_at' =>
+                    is_numeric($tokens['expires_in'] ?? null)
+                        && (int) $tokens['expires_in'] > 0
+                        ? $requestedAt->copy()->addSeconds(
+                            (int) $tokens['expires_in']
+                        )
                         : null,
-
-                    'refresh_token_expires_at' =>
-                        isset($tokens['refresh_token_expires_in'])
-                            ? now()->addSeconds(
-                                (int) $tokens['refresh_token_expires_in']
-                            )
-                            : null,
-
-                    'scopes' => $scopes,
 
                     'is_active' => true,
 
@@ -154,26 +206,87 @@ class PinterestAuthController extends Controller
 
                     'last_error' => null,
 
-                    'metadata' => [
-                        'account_type' => $account['account_type']
-                            ?? null,
+                    'metadata' => $metadata,
+                ];
 
-                        'website_url' => $account['website_url']
-                            ?? null,
-                    ],
-                ]
-            );
+                // Preserve existing scopes if not returned.
 
-            Notification::make()
-                ->title('Pinterest connected successfully')
-                ->body('Your Pinterest account is now connected.')
-                ->success()
-                ->send();
+                if (is_array($scopes)) {
+                    $updates['scopes'] = array_values($scopes);
+                }
+
+                // Handle refresh token rotation.
+
+                $hasNewRefreshToken =
+                    is_string($tokens['refresh_token'] ?? null)
+                    && filled($tokens['refresh_token']);
+
+                if ($hasNewRefreshToken) {
+
+                    $updates['refresh_token'] =
+                        $tokens['refresh_token'];
+
+                    if (
+                        $tokens['refresh_token']
+                        !== $socialAccount->refresh_token
+                    ) {
+                        $updates['refresh_token_expires_at'] = null;
+                    }
+                } elseif ($previousRefreshUnknown) {
+
+                    // Do not reuse a potentially invalidated token.
+
+                    $updates['refresh_token'] = null;
+
+                    $updates['refresh_token_expires_at'] = null;
+
+                    $updates['last_error'] =
+                        'Pinterest did not return a new refresh token. Automatic refresh requires reauthorization.';
+                }
+
+                // Store refresh token expiry when provided.
+
+                if (
+                    $hasNewRefreshToken &&
+                    is_numeric(
+                        $tokens['refresh_token_expires_in'] ?? null
+                    ) &&
+                    (int) $tokens['refresh_token_expires_in'] > 0
+                ) {
+                    $updates['refresh_token_expires_at'] =
+                        $requestedAt->copy()->addSeconds(
+                            (int) $tokens['refresh_token_expires_in']
+                        );
+                }
+
+                // Save account and encrypted tokens.
+
+                $socialAccount->update($updates);
+            });
+
+            $socialAccount->refresh();
+
+            if (!$socialAccount->canRefreshToken()) {
+
+                Notification::make()
+                    ->title('Pinterest connected')
+                    ->body(
+                        'Pinterest is connected, but automatic token refresh is not available. Reauthorization may be required.'
+                    )
+                    ->warning()
+                    ->send();
+            } else {
+
+                Notification::make()
+                    ->title('Pinterest connected successfully')
+                    ->body('Your Pinterest account is now connected.')
+                    ->success()
+                    ->send();
+            }
 
             return redirect(
                 SocialAccountResource::getUrl('index')
             );
-
         } catch (Throwable $exception) {
 
             // Avoid exposing tokens or sensitive API responses.

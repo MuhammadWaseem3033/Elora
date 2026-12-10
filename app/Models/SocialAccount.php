@@ -89,4 +89,54 @@ class SocialAccount extends Model
         return $this->hasMany(SocialBoard::class);
     }
 
+    /**
+     * Check whether the account is enabled and authorized.
+     */
+    public function isAuthorized(): bool
+    {
+        return $this->is_active
+            && $this->status === 'connected';
+    }
+
+    /**
+     * Check whether the refresh token has expired.
+     */
+    public function isRefreshTokenExpired(): bool
+    {
+        return $this->refresh_token_expires_at !== null
+            && $this->refresh_token_expires_at->isPast();
+    }
+
+    /**
+     * Check whether automatic refresh is possible.
+     */
+    public function canRefreshToken(): bool
+    {
+        return $this->platform === 'pinterest'
+            && $this->isAuthorized()
+            && filled($this->refresh_token)
+            && !$this->isRefreshTokenExpired();
+    }
+
+    /**
+     * Determine whether the access token needs refreshing.
+     */
+    public function needsTokenRefresh(
+        int $bufferMinutes = 1440
+    ): bool {
+
+        if (blank($this->access_token)) {
+            return true;
+        }
+
+        if ($this->token_expires_at === null) {
+            return true;
+        }
+
+        return $this->token_expires_at->lte(
+            now()->addMinutes(
+                max(0, $bufferMinutes)
+            )
+        );
+    }
 }
