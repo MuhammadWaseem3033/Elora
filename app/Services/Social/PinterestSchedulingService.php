@@ -12,6 +12,11 @@ use RuntimeException;
 
 class PinterestSchedulingService
 {
+    public function __construct(
+        protected PinterestContentEligibilityService $eligibilityService
+    ) {}
+
+
     public function schedule(int $targetId): ?SocialPostTarget
     {
         if (!config('social.pinterest.automatic_scheduling', false)) {
@@ -29,7 +34,6 @@ class PinterestSchedulingService
 
         return DB::transaction(function () use ($targetId, $accountId) {
 
-            // Serialize scheduling for the same Pinterest account.
             $account = SocialAccount::query()
                 ->lockForUpdate()
                 ->find($accountId);
@@ -50,18 +54,6 @@ class PinterestSchedulingService
                 return null;
             }
 
-            if (!$target->isDraft()) {
-                return $target;
-            }
-
-            if (filled($target->external_post_id)) {
-                return null;
-            }
-
-            if (($target->metadata['publish_outcome'] ?? null) === 'unknown') {
-                return null;
-            }
-
             $post = $target->socialPost()
                 ->lockForUpdate()
                 ->first();
@@ -70,21 +62,28 @@ class PinterestSchedulingService
                 return null;
             }
 
-            $source = $post->source;
+            $target->setRelation('socialPost', $post);
 
-            if (
-                !($source instanceof Design)
-                && !($source instanceof Article)
-            ) {
+            if (!$this->eligibilityService->targetIsEligible($target)) {
                 return null;
             }
 
-            if (
-                $source->status !== 'published'
-                || !$source->published_at
-                || $source->published_at->gt(now())
-            ) {
+            if ($target->status === 'cancelled') {
+
+                if (
+                    !$this->eligibilityService
+                        ->canRescheduleCancelledTarget($target)
+                ) {
+                    return null;
+                }
+
+                // Cancelled content must be checked for freshness
+                // before it can be scheduled again.
                 return null;
+            }
+
+            if (!$target->isDraft()) {
+                return $target;
             }
 
             $scheduledAt = $this->nextAvailableSlot(

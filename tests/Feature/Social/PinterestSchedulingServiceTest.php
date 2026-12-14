@@ -41,16 +41,25 @@ class PinterestSchedulingServiceTest extends TestCase
         $this->refreshTestingDatabase();
     }
 
+
     protected function setUp(): void
     {
         parent::setUp();
 
         config([
             'cache.default' => 'array',
+
             'social.pinterest.automatic_scheduling' => true,
+
             'social.pinterest.publishing_enabled' => false,
+
+            'social.pinterest.activation_at' =>
+            '2026-01-01T00:00:00+05:00',
+
             'social.pinterest.daily_limit' => 12,
+
             'social.pinterest.interval_minutes' => 120,
+
             'social.pinterest.timezone' => 'Asia/Karachi',
         ]);
 
@@ -81,6 +90,7 @@ class PinterestSchedulingServiceTest extends TestCase
             'sort_order' => 1,
         ]);
     }
+
 
     protected function createTarget(
         int $number = 1,

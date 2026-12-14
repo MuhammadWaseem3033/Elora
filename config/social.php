@@ -14,6 +14,8 @@ return [
             false
         ),
 
+        'activation_at' => env('PINTEREST_ACTIVATION_AT'),
+
         'daily_limit' => 12,
 
         'interval_minutes' => 120,

@@ -11,6 +11,7 @@ use App\Models\SocialPostTarget;
 use App\Models\SocialPublishingLog;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use App\Models\SocialAccount;
 use RuntimeException;
 use Throwable;
 
@@ -18,8 +19,26 @@ class PinterestPublishingService
 {
     public function __construct(
         protected PinterestService $pinterest,
-        protected PinterestTokenRefreshService $tokenService
+        protected PinterestTokenRefreshService $tokenService,
+        protected PinterestPublishingSafetyService $safetyService,
+        protected PinterestContentEligibilityService $eligibilityService
     ) {}
+
+    protected function isCurrentAttempt(
+        SocialPostTarget $target,
+        SocialPublishingLog $log
+    ): bool {
+        return $target->isProcessing()
+            && blank($target->external_post_id)
+            && blank($target->published_at)
+            && ($target->metadata['publish_outcome'] ?? null)
+            !== 'confirmed'
+            && (int) $log->social_post_target_id === (int) $target->id
+            && (int) $log->attempt_number === (int) $target->attempts
+            && $log->platform === 'pinterest'
+            && $log->action === 'publish'
+            && $log->status === 'processing';
+    }
 
     /**
      * Publish a scheduled Pinterest target.
@@ -115,46 +134,52 @@ class PinterestPublishingService
                 ->getValidAccessToken($account);
 
             // Recheck publication and board availability
-            // immediately before the external API request.
-
-            $target->refresh();
-
-            $post = $target->socialPost()->firstOrFail();
-
-            $post->load('source');
-
-            $this->validateSource($post);
-
-            $this->validateBoard($target);
-
-            if (
-                !$target->isProcessing()
-                || filled($target->external_post_id)
-            ) {
-                throw new RuntimeException(
-                    'Pinterest target is no longer publishable.'
-                );
-            }
-
-            // Persist an unknown-outcome marker BEFORE
-            // sending the external API request.
 
             DB::transaction(function () use (
                 $target,
                 $log,
                 $payload
             ) {
+                if (!config('social.pinterest.publishing_enabled', false)) {
+                    throw new RuntimeException(
+                        'Pinterest publishing is disabled.'
+                    );
+                }
 
                 $current = SocialPostTarget::query()
                     ->lockForUpdate()
                     ->findOrFail($target->id);
 
+                $currentLog = SocialPublishingLog::query()
+                    ->lockForUpdate()
+                    ->findOrFail($log->id);
+
                 if (
-                    !$current->isProcessing()
-                    || filled($current->external_post_id)
+                    !$this->isCurrentAttempt($current, $currentLog)
+                    || ($current->metadata['publish_outcome'] ?? null)
+                    !== 'not_sent'
+                    || $current->platform !== 'pinterest'
+                    || $current->social_account_id != $target->social_account_id
+                    || $current->board_id !== $payload['board_id']
                 ) {
                     throw new RuntimeException(
-                        'Pinterest target state has changed.'
+                        'Pinterest publishing attempt is no longer valid.'
+                    );
+                }
+
+                $post = $current->socialPost()->firstOrFail();
+
+                $post->load('source');
+
+                $this->validateSource($post);
+
+                $this->validateBoard($current);
+
+                $account = $current->socialAccount()->first();
+
+                if (!$account || !$account->isAuthorized()) {
+                    throw new RuntimeException(
+                        'Pinterest account is unauthorized.'
                     );
                 }
 
@@ -169,11 +194,9 @@ class PinterestPublishingService
                     'metadata' => $metadata,
                 ]);
 
-                $log->update([
+                $currentLog->update([
                     'request_method' => 'POST',
-
                     'request_endpoint' => '/v5/pins',
-
                     'request_payload' => $payload,
                 ]);
             });
@@ -229,18 +252,45 @@ class PinterestPublishingService
     /**
      * Atomically claim a due publishing target.
      */
+
     protected function claimTarget(int $targetId): ?array
     {
-        return DB::transaction(function () use ($targetId) {
+        $accountId = SocialPostTarget::query()
+            ->whereKey($targetId)
+            ->where('platform', 'pinterest')
+            ->value('social_account_id');
+
+        if (!$accountId) {
+            return null;
+        }
+
+        return DB::transaction(function () use (
+            $targetId,
+            $accountId
+        ) {
+
+            // Serialize publishing for the same account.
+            $account = SocialAccount::query()
+                ->lockForUpdate()
+                ->find($accountId);
+
+            if (!$account || !$account->isAuthorized()) {
+                return null;
+            }
 
             $target = SocialPostTarget::query()
                 ->lockForUpdate()
                 ->find($targetId);
 
-            if (!$target || $target->platform !== 'pinterest') {
+            if (
+                !$target
+                || $target->platform !== 'pinterest'
+                || $target->social_account_id != $accountId
+            ) {
                 return null;
             }
 
+            // Prevent duplicate or uncertain publications.
             if (
                 filled($target->external_post_id)
                 || ($target->metadata['publish_outcome'] ?? null)
@@ -256,7 +306,28 @@ class PinterestPublishingService
                 return null;
             }
 
+            $post = $target->socialPost()
+                ->lockForUpdate()
+                ->first();
+
+            if (!$post || !$post->is_automated) {
+                return null;
+            }
+
+            $target->setRelation('socialPost', $post);
+
+            if (!$this->eligibilityService->targetIsEligible($target)) {
+                return null;
+            }
+
+            // Enforce actual publishing safety.
+            if (!$this->safetyService->canPublish($account->id)) {
+                return null;
+            }
+
             $metadata = $target->metadata ?? [];
+
+            unset($metadata['api_request_started_at']);
 
             $metadata['publish_outcome'] = 'not_sent';
 
@@ -293,32 +364,18 @@ class PinterestPublishingService
             ]);
 
             return [$target, $log];
-        });
+        }, 3);
     }
+
 
     /**
      * Verify original website content is still published.
      */
     protected function validateSource(SocialPost $post): void
     {
-        $source = $post->source;
-
-        if (
-            !($source instanceof Design)
-            && !($source instanceof Article)
-        ) {
+        if (!$this->eligibilityService->postIsEligible($post)) {
             throw new RuntimeException(
-                'Website source is missing.'
-            );
-        }
-
-        if (
-            $source->status !== 'published'
-            || !$source->published_at
-            || $source->published_at->gt(now())
-        ) {
-            throw new RuntimeException(
-                'Website source is not published.'
+                'Website source is not eligible for Pinterest publishing.'
             );
         }
     }
@@ -410,6 +467,26 @@ class PinterestPublishingService
                 ->lockForUpdate()
                 ->findOrFail($targetId);
 
+            $log = SocialPublishingLog::query()
+                ->lockForUpdate()
+                ->findOrFail($logId);
+
+            if (!$this->isCurrentAttempt($target, $log)) {
+                // Preserve late successful responses for reconciliation.
+                $metadata = $log->metadata ?? [];
+
+                $metadata['late_success_response'] = [
+                    'pin_id' => $result['pin_id'],
+                    'pin_url' => $result['pin_url'],
+                    'received_at' => now()->toIso8601String(),
+                ];
+
+                $log->update([
+                    'metadata' => $metadata,
+                ]);
+
+                return;
+            }
             $metadata = $target->metadata ?? [];
 
             $metadata['publish_outcome'] = 'confirmed';
@@ -434,24 +511,23 @@ class PinterestPublishingService
                 'metadata' => $metadata,
             ]);
 
-            SocialPublishingLog::findOrFail($logId)
-                ->update([
-                    'status' => 'success',
+            $log->update([
+                'status' => 'success',
 
-                    'http_status_code' =>
-                    $result['http_status'] ?? null,
+                'http_status_code' =>
+                $result['http_status'] ?? null,
 
-                    'response_payload' => [
-                        'pin_id' => $result['pin_id'],
-                        'pin_url' => $result['pin_url'],
-                        'board_id' => $result['board_id'] ?? null,
-                    ],
+                'response_payload' => [
+                    'pin_id' => $result['pin_id'],
+                    'pin_url' => $result['pin_url'],
+                    'board_id' => $result['board_id'] ?? null,
+                ],
 
-                    'execution_time_ms' =>
-                    $this->elapsedMilliseconds($startedAt),
+                'execution_time_ms' =>
+                $this->elapsedMilliseconds($startedAt),
 
-                    'completed_at' => now(),
-                ]);
+                'completed_at' => now(),
+            ]);
 
             $this->syncPostStatus(
                 $target->social_post_id
@@ -486,7 +562,11 @@ class PinterestPublishingService
                 ->lockForUpdate()
                 ->findOrFail($targetId);
 
-            if ($target->isPublished()) {
+            $log = SocialPublishingLog::query()
+                ->lockForUpdate()
+                ->findOrFail($logId);
+
+            if (!$this->isCurrentAttempt($target, $log)) {
                 return;
             }
 
@@ -510,25 +590,24 @@ class PinterestPublishingService
                 'metadata' => $metadata,
             ]);
 
-            SocialPublishingLog::findOrFail($logId)
-                ->update([
-                    'status' => 'failed',
+            $log->update([
+                'status' => 'failed',
 
-                    'http_status_code' => $httpStatus,
+                'http_status_code' => $httpStatus,
 
-                    'error_code' => $errorCode,
+                'error_code' => $errorCode,
 
-                    'error_message' => $message,
+                'error_message' => $message,
 
-                    'execution_time_ms' =>
-                    $this->elapsedMilliseconds($startedAt),
+                'execution_time_ms' =>
+                $this->elapsedMilliseconds($startedAt),
 
-                    'completed_at' => now(),
+                'completed_at' => now(),
 
-                    'metadata' => [
-                        'outcome_unknown' => $outcomeUnknown,
-                    ],
-                ]);
+                'metadata' => [
+                    'outcome_unknown' => $outcomeUnknown,
+                ],
+            ]);
 
             $this->syncPostStatus(
                 $target->social_post_id

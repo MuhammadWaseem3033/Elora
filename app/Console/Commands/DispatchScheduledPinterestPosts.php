@@ -4,6 +4,8 @@ namespace App\Console\Commands;
 
 use App\Jobs\Social\PublishPinterestPost;
 use App\Models\SocialPostTarget;
+use App\Services\Social\PinterestPublishingSafetyService;
+use App\Services\Social\PinterestContentEligibilityService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 
@@ -15,8 +17,10 @@ class DispatchScheduledPinterestPosts extends Command
     protected $description =
     'Dispatch scheduled Pinterest posts for publishing';
 
-    public function handle(): int
-    {
+    public function handle(
+        PinterestPublishingSafetyService $safetyService,
+        PinterestContentEligibilityService $eligibilityService
+    ): int {
         $dryRun = (bool) $this->option('dry-run');
 
         if (
@@ -53,20 +57,67 @@ class DispatchScheduledPinterestPosts extends Command
                 ->whereHas('socialPost', function ($query) {
                     $query->where('is_automated', true);
                 })
-                ->dueForPublishing()
+                ->whereHas('socialAccount', function ($query) {
+                    $query->where('is_active', true)
+                        ->where('status', 'connected');
+                })
+                ->where(function ($query) {
+                    $query->whereNull('metadata->publish_outcome')
+                        ->orWhere(
+                            'metadata->publish_outcome',
+                            '!=',
+                            'unknown'
+                        );
+                })
+                ->with('socialPost.source')
                 ->orderBy('scheduled_at')
                 ->orderBy('id')
-                ->limit($limit)
-                ->get();
+                ->lazy(100);
 
             $dispatched = 0;
+            $skipped = 0;
+            $checkedAccounts = [];
 
             foreach ($targets as $target) {
+                if (!$eligibilityService->targetIsEligible($target)) {
 
-                if (
-                    ($target->metadata['publish_outcome'] ?? null)
-                    === 'unknown'
-                ) {
+                    if ($dryRun) {
+                        $this->line(
+                            "Ineligible target: {$target->id}"
+                        );
+                    }
+
+                    continue;
+                }
+
+                if ($dispatched >= $limit) {
+                    break;
+                }
+
+                $accountId = $target->social_account_id;
+
+                // Only one candidate per account per run.
+                if (isset($checkedAccounts[$accountId])) {
+                    continue;
+                }
+
+                $checkedAccounts[$accountId] = true;
+
+                // Advisory check before queue dispatch.
+                // Final safety is enforced inside claimTarget().
+                $reason = $safetyService->blockedReason(
+                    $accountId
+                );
+
+                if ($reason !== null) {
+                    $skipped++;
+
+                    if ($dryRun) {
+                        $this->line(
+                            "Skipped target: {$target->id} - {$reason}"
+                        );
+                    }
+
                     continue;
                 }
 
@@ -90,7 +141,11 @@ class DispatchScheduledPinterestPosts extends Command
             $this->info(
                 $dryRun
                     ? "Eligible targets: {$dispatched}"
-                    : "Dispatched targets: {$dispatched}"
+                    : "Dispatch candidates: {$dispatched}"
+            );
+
+            $this->info(
+                "Blocked accounts: {$skipped}"
             );
 
             return self::SUCCESS;

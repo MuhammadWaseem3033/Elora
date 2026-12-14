@@ -3,10 +3,11 @@
 namespace App\Jobs\Social;
 
 use App\Services\Social\PinterestPublishingService;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
-class PublishPinterestPost implements ShouldQueue
+class PublishPinterestPost implements ShouldQueue, ShouldBeUnique
 {
     use Queueable;
 
@@ -16,6 +17,8 @@ class PublishPinterestPost implements ShouldQueue
 
     public bool $failOnTimeout = true;
 
+    public int $uniqueFor = 600;
+
     public function __construct(
         public int $targetId
     ) {
@@ -24,12 +27,14 @@ class PublishPinterestPost implements ShouldQueue
         $this->afterCommit();
     }
 
+    public function uniqueId(): string
+    {
+        return 'pinterest-target-' . $this->targetId;
+    }
+
     public function handle(
         PinterestPublishingService $service
     ): void {
-
-        $service->publish(
-            $this->targetId
-        );
+        $service->publish($this->targetId);
     }
 }

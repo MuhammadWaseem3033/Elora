@@ -70,9 +70,21 @@ class PinterestPublishingServiceTest extends TestCase
             'services.pinterest.app_id' => 'test-app-id',
 
             'services.pinterest.app_secret' => 'test-app-secret',
-            
+
             'social.pinterest.publishing_enabled' => true,
 
+            'social.pinterest.activation_at'
+            => now()
+                ->subDays(2)
+                ->toIso8601String(),
+
+            'social.pinterest.automatic_scheduling' => false,
+
+            'social.pinterest.daily_limit' => 12,
+
+            'social.pinterest.interval_minutes' => 120,
+
+            'social.pinterest.timezone' => 'Asia/Karachi',
             'filesystems.disks.public_uploads.url' =>
             'https://elora.test',
         ]);
@@ -367,6 +379,7 @@ class PinterestPublishingServiceTest extends TestCase
         );
     }
 
+
     public function test_unpublished_source_is_rejected(): void
     {
         Http::fake();
@@ -380,16 +393,29 @@ class PinterestPublishingServiceTest extends TestCase
 
         Http::assertNothingSent();
 
-        $this->assertSame(
-            'failed',
-            $this->target->fresh()->status
+        $target = $this->target->fresh();
+
+        $this->assertSame('cancelled', $target->status);
+
+        $this->assertNull($target->scheduled_at);
+
+        $this->assertNull($target->external_post_id);
+
+        $this->assertNull($target->next_retry_at);
+
+        $this->assertEquals(0, $target->attempts);
+
+        $this->assertDatabaseCount(
+            'social_publishing_logs',
+            0
         );
 
         $this->assertSame(
-            'PREPARATION_FAILED',
-            $this->target->fresh()->error_code
+            'cancelled',
+            $this->post->fresh()->status
         );
     }
+
 
     public function test_missing_image_is_rejected(): void
     {
@@ -427,6 +453,7 @@ class PinterestPublishingServiceTest extends TestCase
         );
     }
 
+
     public function test_disabled_account_is_rejected(): void
     {
         Http::fake();
@@ -439,11 +466,22 @@ class PinterestPublishingServiceTest extends TestCase
 
         Http::assertNothingSent();
 
-        $this->assertSame(
-            'failed',
-            $this->target->fresh()->status
+        $target = $this->target->fresh();
+
+        $this->assertSame('scheduled', $target->status);
+
+        $this->assertEquals(0, $target->attempts);
+
+        $this->assertNull($target->external_post_id);
+
+        $this->assertNull($target->processing_at);
+
+        $this->assertDatabaseCount(
+            'social_publishing_logs',
+            0
         );
     }
+
 
     public function test_expired_token_is_refreshed_before_publishing(): void
     {
@@ -794,5 +832,259 @@ class PinterestPublishingServiceTest extends TestCase
         );
 
         Http::assertSentCount(1);
+    }
+
+    public function test_missing_activation_date_blocks_publishing(): void
+    {
+        config([
+            'social.pinterest.activation_at' => null,
+        ]);
+
+        $this->fakeSuccessfulPin();
+
+        $this->service->publish($this->target->id);
+
+        Http::assertNothingSent();
+
+        $this->assertSame(
+            'scheduled',
+            $this->target->fresh()->status
+        );
+
+        $this->assertEquals(
+            0,
+            $this->target->fresh()->attempts
+        );
+
+        $this->assertDatabaseCount(
+            'social_publishing_logs',
+            0
+        );
+    }
+
+    public function test_future_activation_date_blocks_publishing(): void
+    {
+        config([
+            'social.pinterest.activation_at' =>
+            now()->addDay()->toIso8601String(),
+        ]);
+
+        $this->fakeSuccessfulPin();
+
+        $this->service->publish($this->target->id);
+
+        Http::assertNothingSent();
+
+        $this->assertEquals(
+            0,
+            $this->target->fresh()->attempts
+        );
+    }
+
+    public function test_old_website_content_is_not_published(): void
+    {
+        config([
+            'social.pinterest.activation_at' =>
+            now()->subMinutes(30)->toIso8601String(),
+        ]);
+
+        $this->fakeSuccessfulPin();
+
+        $this->service->publish($this->target->id);
+
+        Http::assertNothingSent();
+
+        $this->assertSame(
+            'scheduled',
+            $this->target->fresh()->status
+        );
+
+        $this->assertEquals(
+            0,
+            $this->target->fresh()->attempts
+        );
+
+        $this->assertDatabaseCount(
+            'social_publishing_logs',
+            0
+        );
+    }
+
+    public function test_disabled_publishing_switch_blocks_api_request(): void
+    {
+        config([
+            'social.pinterest.publishing_enabled' => false,
+        ]);
+
+        $this->fakeSuccessfulPin();
+
+        $this->service->publish($this->target->id);
+
+        Http::assertNothingSent();
+
+        $this->assertEquals(
+            0,
+            $this->target->fresh()->attempts
+        );
+
+        $this->assertDatabaseCount(
+            'social_publishing_logs',
+            0
+        );
+    }
+
+    public function test_stuck_worker_before_api_request_is_recovered(): void
+    {
+        $this->target->update([
+            'status' => 'processing',
+            'processing_at' => now()->subMinutes(30),
+            'attempts' => 1,
+            'metadata' => [
+                'publish_outcome' => 'not_sent',
+            ],
+        ]);
+
+        $this->artisan('social:pinterest-recover')
+            ->assertExitCode(0);
+
+        $target = $this->target->fresh();
+
+        $this->assertSame('failed', $target->status);
+
+        $this->assertSame(
+            'PROCESSING_TIMEOUT',
+            $target->error_code
+        );
+
+        $this->assertNull($target->processing_at);
+
+        $this->assertNull($target->next_retry_at);
+
+        $this->assertNull($target->external_post_id);
+    }
+
+    public function test_stuck_worker_after_api_request_requires_reconciliation(): void
+    {
+        $this->target->update([
+            'status' => 'processing',
+            'processing_at' => now()->subMinutes(30),
+            'attempts' => 1,
+            'metadata' => [
+                'publish_outcome' => 'unknown',
+                'api_request_started_at' =>
+                now()->subMinutes(29)->toIso8601String(),
+            ],
+        ]);
+
+        $this->artisan('social:pinterest-recover')
+            ->assertExitCode(0);
+
+        $target = $this->target->fresh();
+
+        $this->assertSame('failed', $target->status);
+
+        $this->assertSame(
+            'OUTCOME_UNKNOWN',
+            $target->error_code
+        );
+
+        $this->assertSame(
+            'unknown',
+            $target->metadata['publish_outcome']
+        );
+
+        $this->assertNull($target->next_retry_at);
+
+        $this->fakeSuccessfulPin();
+
+        $target->update([
+            'next_retry_at' => now()->subMinute(),
+        ]);
+
+        $this->service->publish($target->id);
+
+        Http::assertNothingSent();
+
+        $this->assertEquals(
+            1,
+            $target->fresh()->attempts
+        );
+    }
+
+    public function test_active_worker_is_not_recovered(): void
+    {
+        $this->target->update([
+            'status' => 'processing',
+            'processing_at' => now(),
+            'attempts' => 1,
+            'metadata' => [
+                'publish_outcome' => 'not_sent',
+            ],
+        ]);
+
+        $this->artisan('social:pinterest-recover')
+            ->assertExitCode(0);
+
+        $this->assertSame(
+            'processing',
+            $this->target->fresh()->status
+        );
+
+        $this->assertNotNull(
+            $this->target->fresh()->processing_at
+        );
+    }
+
+    public function test_late_success_response_is_preserved_after_recovery(): void
+    {
+        Http::fake([
+            $this->apiUrl . '/pins' => function () {
+
+                $this->target->fresh()->update([
+                    'processing_at' => now()->subMinutes(30),
+                ]);
+
+                $this->artisan('social:pinterest-recover')
+                    ->assertExitCode(0);
+
+                return Http::response([
+                    'id' => '112233445566',
+                    'board_id' => $this->board->board_id,
+                ], 201);
+            },
+        ]);
+
+        $this->service->publish($this->target->id);
+
+        $target = $this->target->fresh();
+
+        $this->assertSame('failed', $target->status);
+
+        $this->assertSame(
+            'OUTCOME_UNKNOWN',
+            $target->error_code
+        );
+
+        $this->assertNull($target->external_post_id);
+
+        $log = SocialPublishingLog::query()
+            ->where('social_post_target_id', $target->id)
+            ->firstOrFail();
+
+        $this->assertSame('failed', $log->status);
+
+        $this->assertSame(
+            '112233445566',
+            $log->metadata['late_success_response']['pin_id']
+        );
+
+        $this->service->publish($target->id);
+
+        Http::assertSentCount(1);
+
+        $this->assertEquals(
+            1,
+            $target->fresh()->attempts
+        );
     }
 }
