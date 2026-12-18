@@ -10,6 +10,7 @@ use App\Http\Controllers\NewsletterController;
 use App\Http\Controllers\SearchController;
 use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\StaticPageController;
+use App\Http\Controllers\PinterestRssController;
 use App\Http\Controllers\Social\PinterestAuthController;
 use Filament\Http\Middleware\Authenticate as FilamentAuthenticate;
 use Filament\Http\Middleware\SetUpPanel;
@@ -97,3 +98,13 @@ Route::prefix('admin/social/pinterest')
             'callback',
         ])->name('callback');
     });
+/*
+|--------------------------------------------------------------------------
+| Pinterest RSS Auto-Publishing
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/rss/pinterest/{slug}', [
+    PinterestRssController::class,
+    'show',
+])->name('pinterest.rss.category');
