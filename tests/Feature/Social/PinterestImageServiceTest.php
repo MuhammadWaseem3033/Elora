@@ -57,8 +57,8 @@ class PinterestImageServiceTest extends TestCase
 
         $result = $this->service->prepare($path);
 
-        $this->assertSame(1000, $result['width']);
-        $this->assertSame(1500, $result['height']);
+        $this->assertSame(1080, $result['width']);
+        $this->assertSame(1920, $result['height']);
 
         $this->assertSame(
             'image/jpeg',
@@ -82,8 +82,8 @@ class PinterestImageServiceTest extends TestCase
                 ->path($result['file_path'])
         );
 
-        $this->assertSame(1000, $info[0]);
-        $this->assertSame(1500, $info[1]);
+        $this->assertSame(1080, $info[0]);
+        $this->assertSame(1920, $info[1]);
         $this->assertSame('image/jpeg', $info['mime']);
     }
 
@@ -97,8 +97,8 @@ class PinterestImageServiceTest extends TestCase
 
         $result = $this->service->prepare($path);
 
-        $this->assertSame(1000, $result['width']);
-        $this->assertSame(1500, $result['height']);
+        $this->assertSame(1080, $result['width']);
+        $this->assertSame(1920, $result['height']);
 
         $this->assertSame(
             1920,
@@ -110,22 +110,75 @@ class PinterestImageServiceTest extends TestCase
             $result['metadata']['source_height']
         );
 
+        $this->assertSame(
+            '9:16',
+            $result['metadata']['aspect_ratio']
+        );
+
+        $this->assertSame(
+            'blurred_source',
+            $result['metadata']['background']
+        );
+
+        $this->assertSame(
+            'contain',
+            $result['metadata']['fit_mode']
+        );
+
         $this->assertFalse(
             $result['metadata']['cropped']
         );
 
-        $manager = new ImageManager(new Driver());
+        $disk = Storage::disk('public_uploads');
 
-        $image = $manager->read(
-            Storage::disk('public_uploads')
-                ->path($result['file_path'])
+        $this->assertTrue(
+            $disk->exists($result['file_path'])
         );
 
-        $padding = $image->pickColor(500, 100)->toHex();
+        $manager = new ImageManager(new Driver());
 
-        $center = $image->pickColor(500, 750)->toHex();
+        $source = $manager->read(
+            $disk->path($path)
+        );
 
-        $this->assertNotSame($padding, $center);
+        $image = $manager->read(
+            $disk->path($result['file_path'])
+        );
+
+        $this->assertSame(1080, $image->width());
+        $this->assertSame(1920, $image->height());
+
+        // Verify that the foreground center color
+        // remains consistent with the source image.
+
+        $sourceColor = $source
+            ->pickColor(960, 540)
+            ->toHex();
+
+        $outputColor = $image
+            ->pickColor(540, 960)
+            ->toHex();
+
+        // Allow minor differences from JPEG compression.
+
+        $sourceHex = ltrim($sourceColor, '#');
+        $outputHex = ltrim($outputColor, '#');
+
+        foreach ([0, 2, 4] as $offset) {
+
+            $sourceChannel = hexdec(
+                substr($sourceHex, $offset, 2)
+            );
+
+            $outputChannel = hexdec(
+                substr($outputHex, $offset, 2)
+            );
+
+            $this->assertLessThanOrEqual(
+                10,
+                abs($sourceChannel - $outputChannel)
+            );
+        }
     }
 
     public function test_original_image_is_not_modified(): void
@@ -304,7 +357,7 @@ class PinterestImageServiceTest extends TestCase
         );
 
         $this->assertSame(
-            '2:3',
+            '9:16',
             $result['metadata']['aspect_ratio']
         );
 
@@ -346,7 +399,92 @@ class PinterestImageServiceTest extends TestCase
                 ->path($second['file_path'])
         );
 
-        $this->assertSame(1000, $info[0]);
-        $this->assertSame(1500, $info[1]);
+        $this->assertSame(1080, $info[0]);
+        $this->assertSame(1920, $info[1]);
+    }
+
+    public function test_existing_legacy_image_is_reused(): void
+    {
+        $path = $this->createImage(
+            'images/designs/legacy-test.jpg',
+            1200,
+            1800
+        );
+
+        $disk = Storage::disk('public_uploads');
+
+        $sourceHash = hash_file(
+            'sha256',
+            $disk->path($path)
+        );
+
+        $legacyHash = hash('sha256', implode('|', [
+            $sourceHash,
+            '1.0',
+            1000,
+            1500,
+            95,
+            '#F5F1EB',
+        ]));
+
+        $legacyPath = 'images/social-posts/pinterest/'
+            . $legacyHash . '.jpg';
+
+        $disk->makeDirectory(
+            'images/social-posts/pinterest'
+        );
+
+        $manager = new ImageManager(new Driver());
+
+        $manager->create(1000, 1500)
+            ->fill('#F5F1EB')
+            ->toJpeg(quality: 95)
+            ->save($disk->path($legacyPath));
+
+        $originalHash = hash_file(
+            'sha256',
+            $disk->path($legacyPath)
+        );
+
+        $result = $this->service->reuseLegacy($path);
+
+        $this->assertNotNull($result);
+
+        $this->assertSame(
+            $legacyPath,
+            $result['file_path']
+        );
+
+        $this->assertSame(1000, $result['width']);
+        $this->assertSame(1500, $result['height']);
+
+        $this->assertSame(
+            '1.0',
+            $result['metadata']['generator_version']
+        );
+
+        $this->assertTrue(
+            $result['metadata']['reused']
+        );
+
+        $this->assertSame(
+            $originalHash,
+            hash_file('sha256', $disk->path($legacyPath))
+        );
+
+        $new = $this->service->prepare($path);
+
+        $this->assertNotSame(
+            $legacyPath,
+            $new['file_path']
+        );
+
+        $this->assertSame(1080, $new['width']);
+        $this->assertSame(1920, $new['height']);
+
+        $this->assertSame(
+            '2.1',
+            $new['metadata']['generator_version']
+        );
     }
 }

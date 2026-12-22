@@ -11,15 +11,21 @@ use Throwable;
 
 class PinterestImageService
 {
-    protected const WIDTH = 1000;
+    protected const WIDTH = 1080;
 
-    protected const HEIGHT = 1500;
+    protected const HEIGHT = 1920;
 
     protected const QUALITY = 95;
 
     protected const BACKGROUND = '#F5F1EB';
 
-    protected const VERSION = '1.0';
+    protected const VERSION = '2.1';
+
+    protected const LEGACY_VERSION = '1.0';
+
+    protected const LEGACY_WIDTH = 1000;
+
+    protected const LEGACY_HEIGHT = 1500;
 
     protected const DIRECTORY =
     'images/social-posts/pinterest';
@@ -160,19 +166,35 @@ class PinterestImageService
                     new Driver()
                 );
 
-                $image = $manager->read(
-                    $sourceFullPath
+                // Read the original image.
+
+                $image = $manager->read($sourceFullPath);
+
+                // Create a full-size background using the source image.
+
+                $background = clone $image;
+
+                $background->cover(
+                    width: 270,
+                    height: 480
                 );
 
-                // Resize proportionally without cropping
-                // or unnecessary upscaling.
+                $background->blur(15);
 
-                $image->scaleDown(
+                $background->resize(
                     width: self::WIDTH,
                     height: self::HEIGHT
                 );
 
-                // Create Pinterest-sized background.
+                // Resize the original image proportionally.
+                // Preserve the complete outfit without cropping.
+
+                $image->scale(
+                    width: self::WIDTH,
+                    height: self::HEIGHT
+                );
+
+                // Create the final 9:16 canvas.
 
                 $canvas = $manager->create(
                     self::WIDTH,
@@ -181,7 +203,14 @@ class PinterestImageService
 
                 $canvas->fill(self::BACKGROUND);
 
-                // Center the complete original image.
+                // Place the matching blurred background.
+
+                $canvas->place(
+                    $background,
+                    'center'
+                );
+
+                // Place the complete original image in the foreground.
 
                 $canvas->place(
                     $image,
@@ -229,6 +258,116 @@ class PinterestImageService
                 );
             }
         });
+    }
+
+    /**
+     * Reuse an existing legacy Pinterest image for RSS.
+     *
+     * Return null when no valid legacy image exists.
+     */
+    public function reuseLegacy(
+        string $sourcePath,
+        ?string $altText = null
+    ): ?array {
+
+        $disk = Storage::disk(self::DISK);
+
+        $sourcePath = ltrim(
+            str_replace('\\', '/', $sourcePath),
+            '/'
+        );
+
+        if (
+            blank($sourcePath) ||
+            str_contains($sourcePath, '..') ||
+            str_contains($sourcePath, ':') ||
+            !$disk->exists($sourcePath)
+        ) {
+            return null;
+        }
+
+        $sourceFullPath = $disk->path($sourcePath);
+
+        if (!is_file($sourceFullPath)) {
+            return null;
+        }
+
+        $sourceInfo = @getimagesize($sourceFullPath);
+
+        if ($sourceInfo === false) {
+            return null;
+        }
+
+        $sourceHash = hash_file(
+            'sha256',
+            $sourceFullPath
+        );
+
+        if ($sourceHash === false) {
+            return null;
+        }
+
+        // Reconstruct the original version 1.0 filename.
+
+        $imageHash = hash('sha256', implode('|', [
+            $sourceHash,
+            self::LEGACY_VERSION,
+            self::LEGACY_WIDTH,
+            self::LEGACY_HEIGHT,
+            self::QUALITY,
+            self::BACKGROUND,
+        ]));
+
+        $relativePath = self::DIRECTORY
+            . '/' . $imageHash . '.jpg';
+
+        $fullPath = $disk->path($relativePath);
+
+        if (
+            !is_file($fullPath) ||
+            filesize($fullPath) === 0
+        ) {
+            return null;
+        }
+
+        $info = @getimagesize($fullPath);
+
+        if (
+            $info === false ||
+            $info[0] !== self::LEGACY_WIDTH ||
+            $info[1] !== self::LEGACY_HEIGHT ||
+            ($info['mime'] ?? null) !== 'image/jpeg'
+        ) {
+            return null;
+        }
+
+        $result = $this->buildResult(
+            $relativePath,
+            $sourcePath,
+            $sourceHash,
+            $sourceInfo,
+            $altText,
+            true
+        );
+
+        $result['width'] = self::LEGACY_WIDTH;
+
+        $result['height'] = self::LEGACY_HEIGHT;
+
+        $result['metadata']['generator_version'] =
+            self::LEGACY_VERSION;
+
+        $result['metadata']['aspect_ratio'] = '2:3';
+
+        $result['metadata']['background'] =
+            self::BACKGROUND;
+
+        unset(
+            $result['metadata']['background_fallback'],
+            $result['metadata']['fit_mode']
+        );
+
+        return $result;
     }
 
     /**
@@ -304,11 +443,15 @@ class PinterestImageService
 
                 'source_height' => $sourceInfo[1],
 
-                'aspect_ratio' => '2:3',
+                'aspect_ratio' => '9:16',
 
                 'quality' => self::QUALITY,
 
-                'background' => self::BACKGROUND,
+                'background' => 'blurred_source',
+
+                'background_fallback' => self::BACKGROUND,
+
+                'fit_mode' => 'contain',
 
                 'cropped' => false,
 

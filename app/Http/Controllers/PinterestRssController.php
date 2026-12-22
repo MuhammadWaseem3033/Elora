@@ -195,9 +195,29 @@ class PinterestRssController extends Controller
 
         // Prepare Pinterest-compatible image.
         try {
-            $media = $this->imageService->prepare(
+            $altText = $this->cleanText($content->title);
+
+            $upgradeAt = $this->imageUpgradeAt();
+
+            $media = null;
+
+            // Preserve existing legacy RSS images.
+
+            if (
+                $upgradeAt === null ||
+                $content->published_at->lt($upgradeAt)
+            ) {
+                $media = $this->imageService->reuseLegacy(
+                    $imagePath,
+                    $altText
+                );
+            }
+
+            // Generate an optimized image for new content.
+
+            $media ??= $this->imageService->prepare(
                 $imagePath,
-                $this->cleanText($content->title)
+                $altText
             );
 
             $imageUrl = Storage::disk($media['disk'])
@@ -294,6 +314,28 @@ class PinterestRssController extends Controller
                 config('pinterest_rss.timezone')
             )->setTimezone(config('app.timezone'));
         } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function imageUpgradeAt(): ?CarbonImmutable
+    {
+        $value = config('pinterest_rss.image_upgrade_at');
+
+        if (blank($value)) {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse(
+                $value,
+                config('pinterest_rss.timezone')
+            )->setTimezone(config('app.timezone'));
+        } catch (Throwable $exception) {
+            logger()->warning(
+                'Invalid Pinterest RSS image upgrade date.'
+            );
+
             return null;
         }
     }

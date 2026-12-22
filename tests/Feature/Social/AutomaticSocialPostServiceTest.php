@@ -306,9 +306,9 @@ class AutomaticSocialPostServiceTest extends TestCase
 
         $this->assertSame('image', $media->media_type);
 
-        $this->assertEquals(1000, $media->width);
+        $this->assertEquals(1080, $media->width);
 
-        $this->assertEquals(1500, $media->height);
+        $this->assertEquals(1920, $media->height);
 
         $this->assertSame('image/jpeg', $media->mime_type);
 

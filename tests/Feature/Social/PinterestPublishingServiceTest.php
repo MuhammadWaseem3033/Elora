@@ -178,7 +178,7 @@ class PinterestPublishingServiceTest extends TestCase
             new \Intervention\Image\Drivers\Gd\Driver()
         );
 
-        $image = $manager->create(1000, 1500);
+        $image = $manager->create(1080, 1920);
 
         $image->fill('#B89B78');
 
