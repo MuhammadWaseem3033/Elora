@@ -107,18 +107,35 @@
 
     <link rel="stylesheet" href="{{ asset('css/style.css') }}?v={{ filemtime(public_path('css/style.css')) }}">
     {{-- microsoft Clarity --}}
-    <script type="text/javascript">
-        (function(c, l, a, r, i, t, y) {
-            c[a] = c[a] || function() {
-                (c[a].q = c[a].q || []).push(arguments)
-            };
-            t = l.createElement(r);
-            t.async = 1;
-            t.src = "https://www.clarity.ms/tag/" + i;
-            y = l.getElementsByTagName(r)[0];
-            y.parentNode.insertBefore(t, y);
-        })(window, document, "clarity", "script", "zv28eqy85t");
-    </script>
+    {{-- Microsoft Clarity - Consent Based --}}
+    @if (app()->environment('production'))
+        <script>
+            function initializeClarity() {
+                if (window.eloraClarityInitialized) return;
+
+                window.eloraClarityInitialized = true;
+
+                (function(c, l, a, r, i, t, y) {
+                    c[a] = c[a] || function() {
+                        (c[a].q = c[a].q || []).push(arguments);
+                    };
+
+                    t = l.createElement(r);
+                    t.async = 1;
+                    t.src = "https://www.clarity.ms/tag/" + i;
+
+                    y = l.getElementsByTagName(r)[0];
+                    y.parentNode.insertBefore(t, y);
+
+                })(window, document, "clarity", "script", "zv28eqy85t");
+
+                window.clarity('consentv2', {
+                    ad_Storage: 'denied',
+                    analytics_Storage: 'granted'
+                });
+            }
+        </script>
+    @endif
 
     @stack('styles')
 
