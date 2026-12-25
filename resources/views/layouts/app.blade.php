@@ -137,6 +137,12 @@
         </script>
     @endif
 
+    {{-- Google AdSense & Privacy Messaging --}}
+    @if (app()->environment('production'))
+        <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8659839414080295"
+            crossorigin="anonymous"></script>
+    @endif
+
     @stack('styles')
 
 </head>
